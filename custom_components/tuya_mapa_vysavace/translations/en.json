@@ -72,6 +72,9 @@
     "button": {
       "clean_selected": {
         "name": "Clean chosen rooms"
+      },
+      "resume": {
+        "name": "Continue cleaning"
       }
     }
   },

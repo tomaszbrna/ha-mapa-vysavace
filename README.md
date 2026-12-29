@@ -10,6 +10,7 @@ Je pro vysavače, které posílají mapu jako JSON. Ty v jiných doplňcích hl�
 - mapa s místnostmi, stěnami, zakázanými zónami, dráhou a polohou vysavače
 - názvy místností: u integrace zvol *Nastavit* a napiš je k číslům z mapy
 - úklid vybraných místností: přepínače místností a tlačítko *Uklidit vybrané*, akce `vacuum.clean_area`
+- tlačítko *Pokračovat v úklidu*: po zaseknutí nebo pauze vysavač naváže, a když úkol zapomněl, uklidí jen nedokončené místnosti
 - české povely přes akci `tuya_mapa_vysavace.czech_command`, třeba „ukliď chodbu a obývák silně“
 - sání, voda na mop, baterie, skutečný stav a ovládání (spustit, pauza, konec, domů, najít)
 

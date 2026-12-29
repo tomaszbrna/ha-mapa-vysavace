@@ -71,10 +71,10 @@ class Vacuum(VacuumPart, StateVacuumEntity):
 
     async def async_start(self) -> None:
         """Start cleaning, or go on after a pause."""
-        if self.activity == VacuumActivity.PAUSED:
-            await self.coordinator.send("pause_switch", False)
+        if self.coordinator.can_resume:
+            await self.coordinator.resume()
         else:
-            await self.coordinator.send("clean_switch", True)
+            await self.coordinator.clean_all()
 
     async def async_pause(self) -> None:
         """Pause."""
@@ -121,7 +121,7 @@ class Vacuum(VacuumPart, StateVacuumEntity):
         if plan.everything:
             if plan.fan_mode:
                 await self.coordinator.send("fan_mode", plan.fan_mode)
-            await self.coordinator.send("clean_switch", True)
+            await self.coordinator.clean_all()
         else:
             await self.coordinator.clean_rooms(plan.rooms, plan.fan_mode)
         return {"odpoved": plan.answer(self.coordinator.rooms)}

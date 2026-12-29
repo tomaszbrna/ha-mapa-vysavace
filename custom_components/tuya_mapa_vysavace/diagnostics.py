@@ -28,6 +28,10 @@ async def async_get_config_entry_diagnostics(
         "robot_state": coordinator.data.status.get("robot_state")
         if coordinator.data
         else None,
+        "cleaned": coordinator.data.map.cleaned
+        if coordinator.data and coordinator.data.map
+        else {},
+        "remaining": coordinator.remaining,
         "message": describe(raw),
         "files": coordinator.file_info,
     }

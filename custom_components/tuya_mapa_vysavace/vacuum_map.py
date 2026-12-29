@@ -241,6 +241,68 @@ def room_names(raw: Any) -> dict[int, str]:
     return names
 
 
+def coverage(vmap: VacuumMap, path: list[Point], radius: float = 0.17) -> dict[int, float]:
+    """Return which share of each room's floor the vacuum drove over."""
+    width, height = vmap.width, vmap.height
+    reach = max(1, round(radius / vmap.resolution))
+    disc = [
+        (dx, dy)
+        for dy in range(-reach, reach + 1)
+        for dx in range(-reach, reach + 1)
+        if dx * dx + dy * dy <= reach * reach
+    ]
+    centres: set[tuple[int, int]] = set()
+    before: Point | None = None
+    for point in path:
+        here = _cell(vmap, point)
+        start = before or here
+        steps = max(1, math.ceil(math.dist(start, here)))
+        if steps > width + height:
+            before = here
+            continue
+        for step in range(steps + 1):
+            part = step / steps
+            centres.add(
+                (
+                    math.floor(start[0] + (here[0] - start[0]) * part),
+                    math.floor(start[1] + (here[1] - start[1]) * part),
+                )
+            )
+        before = here
+    driven = {
+        (y + dy) * width + x + dx
+        for x, y in centres
+        for dx, dy in disc
+        if 0 <= x + dx < width and 0 <= y + dy < height
+    }
+    counts: dict[int, int] = {}
+    for index in driven:
+        counts[vmap.cells[index]] = counts.get(vmap.cells[index], 0) + 1
+    return {room: counts.get(room, 0) / vmap.cells.count(room) for room in vmap.rooms}
+
+
+def _cell(vmap: VacuumMap, point: Point) -> Point:
+    """Return the map column and row of a point."""
+    return (
+        (point[0] / 1000 - vmap.x_min) / vmap.resolution,
+        (point[1] / 1000 - vmap.y_min) / vmap.resolution,
+    )
+
+
+def room_at(vmap: VacuumMap, point: Point) -> int | None:
+    """Return the room at a point."""
+    col, row = map(math.floor, _cell(vmap, point))
+    if not (0 <= col < vmap.width and 0 <= row < vmap.height):
+        return None
+    cell = vmap.cells[row * vmap.width + col]
+    return None if cell in WALLS or cell == UNKNOWN else cell
+
+
+def new_part(path: list[Point], old: list[Point]) -> list[Point]:
+    """Return what was driven since `old`, whether the path went on or began anew."""
+    return path[len(old) :] if path[: len(old)] == old else path
+
+
 def room_command(map_id: int, rooms: list[int], now_ms: int) -> str:
     """Return the command that the phone app sends to clean chosen rooms."""
     command = {

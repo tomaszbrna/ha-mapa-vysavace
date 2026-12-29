@@ -19,7 +19,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MapConfigEntry) -> bool:
     """Set up one vacuum."""
     coordinator = MapCoordinator(hass, entry)
     entry.runtime_data = coordinator
-    await coordinator.load_names()
+    await coordinator.load_saved()
     # A map that cannot be read must not block setup, so diagnostics stay available.
     await coordinator.async_refresh()
     coordinator.follow_vacuum()

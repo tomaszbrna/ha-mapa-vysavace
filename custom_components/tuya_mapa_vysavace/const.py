@@ -41,6 +41,11 @@ ACTIVITIES = {
 FAN_MODES = ["quiet", "auto", "strong", "max", "mop"]
 WATER_MODES = ["low", "mid", "high"]
 MAX_ROOMS = 12
+# A room counts as cleaned when this share of its floor lies along the driven path.
+ROOM_DONE = 0.6
+# The room where the vacuum stopped has to be cleaned nearly whole.
+LAST_ROOM_DONE = 0.9
+JOB_LIFETIME = 12 * 3600
 INTERVAL_ACTIVE = timedelta(seconds=20)
 INTERVAL_IDLE = timedelta(minutes=5)
 # Map links are reused, because only asking for new links counts as a Tuya API call.

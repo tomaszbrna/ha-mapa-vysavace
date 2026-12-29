@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import logging
 import time
 from typing import Any
@@ -31,9 +31,23 @@ from .const import (
     DOMAIN,
     INTERVAL_ACTIVE,
     INTERVAL_IDLE,
+    JOB_LIFETIME,
+    LAST_ROOM_DONE,
     MAX_ROOMS,
+    ROOM_DONE,
 )
-from .vacuum_map import MapError, VacuumMap, decode, describe, draw, room_command, room_names
+from .vacuum_map import (
+    MapError,
+    VacuumMap,
+    coverage,
+    decode,
+    describe,
+    draw,
+    new_part,
+    room_at,
+    room_command,
+    room_names,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +59,19 @@ class MapData:
     key: tuple[Any, ...]
     vmap: VacuumMap
     png: bytes
+    # Share of each room cleaned since the current job began, and the last room.
+    cleaned: dict[int, float] = field(default_factory=dict)
+    last_room: int | None = None
+
+
+@dataclass
+class Job:
+    """The cleaning that runs now, kept so that it can be finished later."""
+
+    rooms: list[int]
+    started: float
+    old_path: list[tuple[float, float]] = field(default_factory=list)
+    interrupted: bool = False
 
 
 @dataclass
@@ -64,10 +91,20 @@ type MapConfigEntry = ConfigEntry[MapCoordinator]
 
 
 def _build(
-    source: tuple[bytes, bytes | None], names: dict[int, str], key: tuple[Any, ...]
+    source: tuple[bytes, bytes | None],
+    names: dict[int, str],
+    key: tuple[Any, ...],
+    old_path: list[tuple[float, float]],
 ) -> MapData:
     vmap = decode(*source)
-    return MapData(key, vmap, draw(vmap, names))
+    path = new_part(vmap.path, old_path)
+    return MapData(
+        key,
+        vmap,
+        draw(vmap, names),
+        coverage(vmap, path),
+        room_at(vmap, path[-1]) if path else None,
+    )
 
 
 class MapCoordinator(DataUpdateCoordinator[VacuumData]):
@@ -96,9 +133,16 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
         self._store: Store[dict[str, str]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self._seen_names: dict[int, str] = {}
         self.selected: set[int] = set()
+        self.job: Job | None = None
+        self._job_store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}.{entry.entry_id}.job"
+        )
 
-    async def load_names(self) -> None:
-        """Load the room names that the vacuum sent earlier."""
+    async def load_saved(self) -> None:
+        """Load the room names that the vacuum sent earlier and the last job."""
+        if job := await self._job_store.async_load():
+            job["old_path"] = [(x, y) for x, y in job["old_path"]]
+            self.job = Job(**job)
         saved = await self._store.async_load() or {}
         self._seen_names = {int(room): name for room, name in saved.items()}
 
@@ -148,9 +192,90 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
         if fan_mode:
             await self._write("fan_mode", fan_mode)
             await asyncio.sleep(1)
-        await self.send(
+        await self._write(
             "comm_raw", room_command(map_id, rooms, int(time.time() * 1000))
         )
+        await self._begin(rooms)
+        await asyncio.sleep(2)
+        await self.async_refresh()
+
+    async def clean_all(self) -> None:
+        """Clean everything."""
+        await self._write("clean_switch", True)
+        await self._begin(list(self.rooms))
+        await asyncio.sleep(2)
+        await self.async_refresh()
+
+    async def _begin(self, rooms: list[int]) -> None:
+        path = list(self.data.map.vmap.path) if self.data and self.data.map else []
+        self.job = Job(list(rooms), time.time(), path)
+        await self._save_job()
+
+    async def _save_job(self) -> None:
+        if self.job:
+            await self._job_store.async_save(asdict(self.job))
+
+    @property
+    def remaining(self) -> list[int]:
+        """Return the rooms of the current job that are not cleaned yet."""
+        if self.job is None:
+            return []
+        done = self.data.map if self.data else None
+        return [
+            room
+            for room in self.job.rooms
+            if done is None
+            or done.cleaned.get(room, 0)
+            < (LAST_ROOM_DONE if room == done.last_room else ROOM_DONE)
+        ]
+
+    @property
+    def can_resume(self) -> bool:
+        """Return whether a cleaning was interrupted and something is left."""
+        if self.data and self.data.activity == "paused":
+            return True
+        return bool(
+            self.job
+            and self.job.interrupted
+            and time.time() - self.job.started < JOB_LIFETIME
+            and self.remaining
+        )
+
+    async def resume(self) -> None:
+        """Go on with an interrupted cleaning.
+
+        The vacuum is asked to go on by itself first, because only it knows the
+        exact spot. When it forgot the job, only the unfinished rooms are cleaned.
+        """
+        if not self.can_resume:
+            raise ServiceValidationError("Není v čem pokračovat, úklid nebyl přerušený.")
+        await self.send("pause_switch", False)
+        for _ in range(4):
+            if self.data.activity == "cleaning":
+                return
+            await asyncio.sleep(3)
+            await self.async_refresh()
+        if self.data.activity == "cleaning":
+            return
+        rooms = [room for room in self.remaining if room in self.rooms]
+        if not rooms:
+            raise ServiceValidationError("Vysavač nepokračuje a nevím, co zbývá uklidit.")
+        await self.clean_rooms(rooms)
+
+    async def _watch_job(self, activity: str | None) -> None:
+        """Notice a cleaning started elsewhere, and one that was interrupted."""
+        job = self.job
+        if activity == "cleaning":
+            fresh = job and time.time() - job.started < JOB_LIFETIME
+            if not fresh or (not job.interrupted and not self.remaining):
+                if self.rooms:
+                    await self._begin(list(self.rooms))
+            elif job.interrupted:
+                job.interrupted = False
+                await self._save_job()
+        elif activity in ("error", "paused") and job and not job.interrupted:
+            job.interrupted = True
+            await self._save_job()
 
     async def _write(self, code: str, value: Any) -> None:
         try:
@@ -181,6 +306,8 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
             self._report("map", err)
         if "map" in self.errors and "status" in self.errors:
             raise UpdateFailed(f"Tuya: {self.errors['map']}")
+        if self.data and new.activity != old.activity:
+            await self._watch_job(new.activity)
         return new
 
     def _report(self, part: str, err: Exception) -> None:
@@ -204,11 +331,14 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
     async def _read_map(self, old: MapData | None) -> MapData:
         source = await self.client.fetch()
         names = self.names
-        key = (source, tuple(sorted(names.items())))
+        job = self.job
+        key = (source, tuple(sorted(names.items())), job.started if job else None)
         if old and old.key == key:
             return old
         self.file_info = {"layout": describe(source[0]), "path": describe(source[1])}
-        return await self.hass.async_add_executor_job(_build, source, names, key)
+        return await self.hass.async_add_executor_job(
+            _build, source, names, key, job.old_path if job else []
+        )
 
 
 class VacuumPart(CoordinatorEntity[MapCoordinator]):

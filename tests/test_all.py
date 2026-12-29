@@ -5,7 +5,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.tuya_mapa_vysavace.const import DOMAIN
 from custom_components.tuya_mapa_vysavace.diagnostics import async_get_config_entry_diagnostics
-from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, describe, room_command, room_names
+from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, coverage, describe, new_part, room_at, room_command, room_names
 from custom_components.tuya_mapa_vysavace.czech import understand
 
 S = "https://openapi.tuyaeu.com"
@@ -97,7 +97,7 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     c = entry.runtime_data
     ids = {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
-    assert len(ids) == 10
+    assert len(ids) == 11
     img, fan, vac = ids["dev_map"], ids["dev_fan_mode"], ids["dev_vacuum"]
     st = hass.states.get
     assert st(img).attributes["mistnosti"]["1"]["nazev"] == "Kuchyně"
@@ -121,6 +121,7 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
             return json.loads(json.loads(body)["properties"])
         assert await do("select", "select_option", entity_id=fan, option="strong") == {"fan_mode": "strong"}
         assert await do("vacuum", "start", entity_id=vac) == {"clean_switch": True}
+        assert c.job.rooms == [1, 2, 3, 4] and st(ids["dev_resume"]).state == "unavailable"
         assert await do("vacuum", "pause", entity_id=vac) == {"pause_switch": True}
         assert await do("vacuum", "return_to_base", entity_id=vac) == {"charge_switch": True}
         def room_cmd(props):
@@ -146,7 +147,10 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
         aioclient_mock.clear_requests(); mock(aioclient_mock)
         await c.async_refresh()
         assert st(vac).state == "paused"
-        assert await do("vacuum", "start", entity_id=vac) == {"pause_switch": False}
+        before_posts = sum(x[0].upper() == "POST" for x in aioclient_mock.mock_calls)
+        await do("vacuum", "start", entity_id=vac)
+        posts = [json.loads(json.loads(x[2])["properties"]) for x in aioclient_mock.mock_calls if x[0].upper() == "POST"]
+        assert posts[before_posts] == {"pause_switch": False} and {"clean_switch": True} not in posts
         STATUS["robot_state"] = "sweep"
         aioclient_mock.clear_requests(); mock(aioclient_mock)
         await c.async_refresh()
@@ -213,3 +217,84 @@ def test_czech(text, rooms, fan, everything):
     assert (plan.rooms, plan.fan_mode, plan.everything) == (rooms, fan, everything)
     if rooms or everything:
         print(plan.answer(NAMES))
+
+
+def snake(x0, y0, x1, y1):
+    """A path over a room of the test map, given in cells."""
+    pts, right = [], True
+    for y in range(y0 + 3, y1 - 1, 5):
+        pts += [(x0 + 3, y), (x1 - 3, y)] if right else [(x1 - 3, y), (x0 + 3, y)]
+        right = not right
+    return [[x * 50 - 2000, y * 50 - 1000] for x, y in pts]
+
+
+R1, R2, HALF3 = snake(20, 20, 90, 80), snake(90, 20, 150, 60), snake(90, 60, 150, 85)
+
+
+def test_coverage():
+    m = decode(layout(), json.dumps({"data": {"posArray": R1 + R2 + HALF3}}).encode())
+    done = coverage(m, m.path)
+    assert done[1] > 0.85 and done[2] > 0.85 and 0.2 < done[3] < 0.6 and done[4] < 0.1
+    assert room_at(m, m.path[-1]) == 3 and room_at(m, (9e9, 0)) is None
+    assert coverage(m, []) == dict.fromkeys((1, 2, 3, 4), 0)
+    assert new_part([1, 2, 3], [1, 2]) == [3] and new_part([5, 6], [1, 2]) == [5, 6]
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_resume(hass, aioclient_mock, native):
+    state = {"robot_state": "fullcharge", "path": R1 + [[0, 0]]}
+    sent = []
+
+    def cloud():
+        STATUS["robot_state"] = state["robot_state"]
+        aioclient_mock.clear_requests()
+        mock(aioclient_mock)
+        for m in list(aioclient_mock._mocks):
+            if str(m._url).startswith("https://files.example/rou"):
+                aioclient_mock._mocks.remove(m)
+        aioclient_mock.get(ROU, content=json.dumps({"data": {"posArray": state["path"]}}).encode())
+
+    async def setp(self, code, value):
+        sent.append((code, value))
+        if code == "comm_raw" or (code == "pause_switch" and value is False and native):
+            state["robot_state"] = "selectroom"
+        cloud()
+
+    cloud()
+    entry = MockConfigEntry(domain=DOMAIN, title="Mapa", data={k: v for k, v in DATA.items() if k != "name"})
+    entry.add_to_hass(hass)
+    mod = "custom_components.tuya_mapa_vysavace"
+    with patch(f"{mod}.coordinator.asyncio.sleep"), patch(f"{mod}.api.TuyaMapClient.set_property", setp):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        c = entry.runtime_data
+        reg = er.async_get(hass)
+        btn = reg.async_get_entity_id("button", DOMAIN, "dev_resume")
+        vac = reg.async_get_entity_id("vacuum", DOMAIN, "dev_vacuum")
+        await hass.services.async_call(DOMAIN, "clean_rooms", {"entity_id": vac, "rooms": [1, 2, 3]}, blocking=True)
+        # The old path still covers room 1, but it belongs to the cleaning before.
+        assert c.remaining == [1, 2, 3] and hass.states.get(btn).state == "unavailable"
+        state["path"] = R1 + R2 + HALF3
+        state["robot_state"] = "fault"
+        cloud()
+        await c.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(vac).state == "error"
+        assert c.remaining == [3] and hass.states.get(btn).state != "unavailable"
+        assert hass.states.get(btn).attributes["zbyva"] == ["Místnost 3"]
+        # Freed by hand and carried to the dock, then Home Assistant restarted.
+        state["robot_state"] = "chargring"
+        cloud()
+        await c.async_refresh()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        c = entry.runtime_data
+        assert c.remaining == [3] and hass.states.get(btn).state != "unavailable"
+        sent.clear()
+        await hass.services.async_call("button", "press", {"entity_id": btn}, blocking=True)
+        await hass.async_block_till_done()
+        assert sent[0] == ("pause_switch", False) and ("clean_switch", True) not in sent
+        rooms = [json.loads(base64.b64decode(v))["data"]["cmds"][0]["data"]["segmentId"] for k, v in sent if k == "comm_raw"]
+        assert rooms == ([] if native else [[3]])
+        assert hass.states.get(vac).state == "cleaning" and hass.states.get(btn).state == "unavailable"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    STATUS["robot_state"] = "fullcharge"

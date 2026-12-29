@@ -72,6 +72,9 @@
     "button": {
       "clean_selected": {
         "name": "Uklidit vybrané"
+      },
+      "resume": {
+        "name": "Pokračovat v úklidu"
       }
     }
   },
