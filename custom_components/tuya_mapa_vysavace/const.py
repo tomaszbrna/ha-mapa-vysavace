@@ -19,7 +19,29 @@ SERVERS = {
 }
 
 ACTIVE_STATES = {"cleaning", "returning"}
+# Tuya robot_state -> Home Assistant vacuum activity
+ACTIVITIES = {
+    "idle": "idle",
+    "dormant": "idle",
+    "pointing": "cleaning",
+    "curpointing": "cleaning",
+    "areaing": "cleaning",
+    "totaling": "cleaning",
+    "selectroom": "cleaning",
+    "sweep": "cleaning",
+    "mop": "cleaning",
+    "remotectl": "cleaning",
+    "pause": "paused",
+    "tocharge": "returning",
+    "chargring": "docked",
+    "fullcharge": "docked",
+    "dustcenterworking": "docked",
+    "fault": "error",
+}
+FAN_MODES = ["quiet", "auto", "strong", "max", "mop"]
+WATER_MODES = ["low", "mid", "high"]
+MAX_ROOMS = 12
 INTERVAL_ACTIVE = timedelta(seconds=20)
-INTERVAL_IDLE = timedelta(minutes=10)
+INTERVAL_IDLE = timedelta(minutes=5)
 # Map links are reused, because only asking for new links counts as a Tuya API call.
 LINK_LIFETIME = 50 * 60

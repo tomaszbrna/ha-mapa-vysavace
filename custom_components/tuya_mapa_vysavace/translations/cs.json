@@ -27,6 +27,69 @@
       "map": {
         "name": "Mapa"
       }
+    },
+    "select": {
+      "fan_mode": {
+        "name": "Sání",
+        "state": {
+          "quiet": "Tiché",
+          "auto": "Automatické",
+          "strong": "Silné",
+          "max": "Maximální",
+          "mop": "Jen vytírání"
+        }
+      },
+      "water_mode": {
+        "name": "Voda na mop",
+        "state": {
+          "low": "Málo",
+          "mid": "Středně",
+          "high": "Hodně"
+        }
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Baterie"
+      }
+    },
+    "vacuum": {
+      "vacuum": {
+        "name": "Vysavač",
+        "state_attributes": {
+          "fan_speed": {
+            "state": {
+              "quiet": "Tiché",
+              "auto": "Automatické",
+              "strong": "Silné",
+              "max": "Maximální",
+              "mop": "Jen vytírání"
+            }
+          }
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Názvy místností",
+        "description": "Čísla odpovídají číslům v mapě. Prázdné pole nechá v mapě číslo.",
+        "data": {
+          "room_1": "Místnost 1",
+          "room_2": "Místnost 2",
+          "room_3": "Místnost 3",
+          "room_4": "Místnost 4",
+          "room_5": "Místnost 5",
+          "room_6": "Místnost 6",
+          "room_7": "Místnost 7",
+          "room_8": "Místnost 8",
+          "room_9": "Místnost 9",
+          "room_10": "Místnost 10",
+          "room_11": "Místnost 11",
+          "room_12": "Místnost 12"
+        }
+      }
     }
   }
 }

@@ -27,6 +27,69 @@
       "map": {
         "name": "Map"
       }
+    },
+    "select": {
+      "fan_mode": {
+        "name": "Suction",
+        "state": {
+          "quiet": "Quiet",
+          "auto": "Automatic",
+          "strong": "Strong",
+          "max": "Maximum",
+          "mop": "Mopping only"
+        }
+      },
+      "water_mode": {
+        "name": "Mop water",
+        "state": {
+          "low": "Low",
+          "mid": "Medium",
+          "high": "High"
+        }
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      }
+    },
+    "vacuum": {
+      "vacuum": {
+        "name": "Vacuum",
+        "state_attributes": {
+          "fan_speed": {
+            "state": {
+              "quiet": "Quiet",
+              "auto": "Automatic",
+              "strong": "Strong",
+              "max": "Maximum",
+              "mop": "Mopping only"
+            }
+          }
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Room names",
+        "description": "The numbers match the numbers in the map. An empty box keeps the number.",
+        "data": {
+          "room_1": "Room 1",
+          "room_2": "Room 2",
+          "room_3": "Room 3",
+          "room_4": "Room 4",
+          "room_5": "Room 5",
+          "room_6": "Room 6",
+          "room_7": "Room 7",
+          "room_8": "Room 8",
+          "room_9": "Room 9",
+          "room_10": "Room 10",
+          "room_11": "Room 11",
+          "room_12": "Room 12"
+        }
+      }
     }
   }
 }

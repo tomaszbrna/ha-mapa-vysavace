@@ -1,28 +1,38 @@
-"""Downloads the map often while cleaning and rarely otherwise."""
+"""Reads the vacuum often while it works and rarely otherwise."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET, CONF_DEVICE_ID
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .api import TuyaError, TuyaMapClient
 from .const import (
     ACTIVE_STATES,
+    ACTIVITIES,
     CONF_SERVER,
     CONF_VACUUM,
     DOMAIN,
     INTERVAL_ACTIVE,
     INTERVAL_IDLE,
+    MAX_ROOMS,
 )
-from .vacuum_map import MapError, VacuumMap, decode, describe, draw
+from .vacuum_map import MapError, VacuumMap, decode, describe, draw, room_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,21 +41,36 @@ _LOGGER = logging.getLogger(__name__)
 class MapData:
     """A drawn map."""
 
-    source: tuple[bytes, bytes | None]
+    key: tuple[Any, ...]
     vmap: VacuumMap
     png: bytes
+
+
+@dataclass
+class VacuumData:
+    """Everything known about the vacuum. Either part can be missing."""
+
+    map: MapData | None = None
+    status: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def activity(self) -> str | None:
+        """Return the state in Home Assistant's words."""
+        return ACTIVITIES.get(self.status.get("robot_state", ""))
 
 
 type MapConfigEntry = ConfigEntry[MapCoordinator]
 
 
-def _build(source: tuple[bytes, bytes | None]) -> MapData:
+def _build(
+    source: tuple[bytes, bytes | None], names: dict[int, str], key: tuple[Any, ...]
+) -> MapData:
     vmap = decode(*source)
-    return MapData(source, vmap, draw(vmap))
+    return MapData(key, vmap, draw(vmap, names))
 
 
-class MapCoordinator(DataUpdateCoordinator[MapData]):
-    """Keeps the newest map."""
+class MapCoordinator(DataUpdateCoordinator[VacuumData]):
+    """Keeps the newest map and state."""
 
     config_entry: MapConfigEntry
 
@@ -66,9 +91,27 @@ class MapCoordinator(DataUpdateCoordinator[MapData]):
         )
         self.vacuum: str | None = entry.data.get(CONF_VACUUM)
         self.file_info: dict[str, Any] = {}
+        self.errors: dict[str, str] = {}
+        self._store: Store[dict[str, str]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self._seen_names: dict[int, str] = {}
+
+    async def load_names(self) -> None:
+        """Load the room names that the vacuum sent earlier."""
+        saved = await self._store.async_load() or {}
+        self._seen_names = {int(room): name for room, name in saved.items()}
+
+    @property
+    def names(self) -> dict[int, str]:
+        """Return room names. Names typed in Home Assistant win."""
+        typed = {
+            room: name
+            for room in range(1, MAX_ROOMS + 1)
+            if (name := self.config_entry.options.get(f"room_{room}"))
+        }
+        return self._seen_names | typed
 
     def follow_vacuum(self) -> None:
-        """Refresh whenever the vacuum starts or stops working."""
+        """Refresh whenever the original vacuum entity changes."""
         if self.vacuum:
             self.config_entry.async_on_unload(
                 async_track_state_change_event(
@@ -82,20 +125,77 @@ class MapCoordinator(DataUpdateCoordinator[MapData]):
         if new and (old is None or old.state != new.state):
             self.hass.async_create_task(self.async_request_refresh())
 
-    async def _async_update_data(self) -> MapData:
-        state = self.hass.states.get(self.vacuum) if self.vacuum else None
-        active = state is not None and state.state in ACTIVE_STATES
+    async def send(self, code: str, value: Any) -> None:
+        """Send one setting to the vacuum and read the result."""
+        try:
+            await self.client.set_property(code, value)
+        except TuyaError as err:
+            raise HomeAssistantError(f"Vysavač příkaz nepřijal: {err}") from err
+        # The cloud shows the new value only after the vacuum confirms it.
+        await asyncio.sleep(2)
+        await self.async_refresh()
+
+    async def _async_update_data(self) -> VacuumData:
+        old = self.data or VacuumData()
+        status = await self._read_status(old.status)
+        new = VacuumData(old.map, status)
+        other = self.hass.states.get(self.vacuum) if self.vacuum else None
+        active = new.activity in ACTIVE_STATES or (
+            new.activity is None and other is not None and other.state in ACTIVE_STATES
+        )
         self.update_interval = INTERVAL_ACTIVE if active else INTERVAL_IDLE
         try:
-            source = await self.client.fetch()
-        except TuyaError as err:
-            raise UpdateFailed(f"Tuya: {err}") from err
-        if self.data and self.data.source == source:
-            return self.data
-        self.file_info = {"layout": describe(source[0]), "path": describe(source[1])}
+            new.map = await self._read_map(old.map)
+            self.errors.pop("map", None)
+        except (TuyaError, MapError) as err:
+            self._report("map", err)
+        if "map" in self.errors and "status" in self.errors:
+            raise UpdateFailed(f"Tuya: {self.errors['map']}")
+        return new
+
+    def _report(self, part: str, err: Exception) -> None:
+        if part not in self.errors:
+            _LOGGER.warning("Reading the %s failed: %s", part, err)
+        self.errors[part] = str(err)
+
+    async def _read_status(self, old: dict[str, Any]) -> dict[str, Any]:
         try:
-            return await self.hass.async_add_executor_job(_build, source)
-        except MapError as err:
-            # Structure only: no map, names, positions or links.
-            _LOGGER.debug("Unreadable map structure: %s", self.file_info)
-            raise UpdateFailed(f"Mapu nejde přečíst: {err}") from err
+            status = await self.client.properties()
+        except TuyaError as err:
+            self._report("status", err)
+            return old
+        self.errors.pop("status", None)
+        found = room_names(status.get("comm_raw"))
+        if found and found != self._seen_names:
+            self._seen_names = found
+            await self._store.async_save({str(k): v for k, v in found.items()})
+        return status
+
+    async def _read_map(self, old: MapData | None) -> MapData:
+        source = await self.client.fetch()
+        names = self.names
+        key = (source, tuple(sorted(names.items())))
+        if old and old.key == key:
+            return old
+        self.file_info = {"layout": describe(source[0]), "path": describe(source[1])}
+        return await self.hass.async_add_executor_job(_build, source, names, key)
+
+
+class VacuumPart(CoordinatorEntity[MapCoordinator]):
+    """Shared base of the entities."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, entry: MapConfigEntry, key: str) -> None:
+        super().__init__(entry.runtime_data)
+        device_id = entry.data[CONF_DEVICE_ID]
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{device_id}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)}, name=entry.title
+        )
+
+    @property
+    def status(self) -> dict[str, Any]:
+        """Return the vacuum's properties."""
+        return self.coordinator.data.status if self.coordinator.data else {}

@@ -3,15 +3,11 @@
 from typing import Any
 
 from homeassistant.components.image import ImageEntity
-from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
-from .coordinator import MapConfigEntry, MapCoordinator, MapData
+from .coordinator import MapConfigEntry, MapData, VacuumPart
 
 
 async def async_setup_entry(
@@ -23,27 +19,20 @@ async def async_setup_entry(
     async_add_entities([MapImage(hass, entry)])
 
 
-class MapImage(CoordinatorEntity[MapCoordinator], ImageEntity):
+class MapImage(VacuumPart, ImageEntity):
     """Map of the flat."""
 
-    _attr_has_entity_name = True
-    _attr_translation_key = "map"
     _attr_content_type = "image/png"
 
     def __init__(self, hass: HomeAssistant, entry: MapConfigEntry) -> None:
-        CoordinatorEntity.__init__(self, entry.runtime_data)
+        VacuumPart.__init__(self, entry, "map")
         ImageEntity.__init__(self, hass)
-        device_id = entry.data[CONF_DEVICE_ID]
-        self._attr_unique_id = f"{device_id}_map"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)}, name=entry.title
-        )
         self._shown: MapData | None = None
         self._take()
 
     @callback
     def _take(self) -> None:
-        data = self.coordinator.data
+        data = self.coordinator.data.map if self.coordinator.data else None
         if data is not None and data is not self._shown:
             self._shown = data
             self._attr_image_last_updated = dt_util.utcnow()
@@ -59,8 +48,18 @@ class MapImage(CoordinatorEntity[MapCoordinator], ImageEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return a few numbers about the map."""
+        """Return a few facts about the map."""
         if not self._shown:
             return {}
-        vmap = self._shown.vmap
-        return {"pocet_mistnosti": len(vmap.rooms), "plocha_m2": vmap.floor_m2}
+        vmap, names = self._shown.vmap, self.coordinator.names
+        return {
+            "pocet_mistnosti": len(vmap.rooms),
+            "plocha_m2": vmap.floor_m2,
+            "mistnosti": {
+                str(room): {
+                    "nazev": names.get(room),
+                    "m2": round(vmap.cells.count(room) * vmap.resolution**2, 1),
+                }
+                for room in vmap.rooms
+            },
+        }

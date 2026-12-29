@@ -7,10 +7,12 @@ from dataclasses import dataclass, field
 import io
 import json
 import math
+from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+FONT = Path(__file__).parent / "DejaVuSans-Bold.ttf"
 MAX_CELLS = 4_000_000
 WALLS = {0, 255}
 UNKNOWN = 127
@@ -201,7 +203,60 @@ def describe(raw: bytes | None) -> dict[str, Any]:
     return info
 
 
-def draw(vmap: VacuumMap, target: int = 1000) -> bytes:
+def _name(code: Any) -> str:
+    """Decode a name written as base-36 character codes joined with +."""
+    if not isinstance(code, str) or not code:
+        return ""
+    try:
+        return "".join(chr(int(part, 36)) for part in code.split("+")).strip()
+    except (ValueError, OverflowError):
+        return ""
+
+
+def room_names(raw: Any) -> dict[int, str]:
+    """Return the room names from the vacuum's own message, when it has them."""
+    try:
+        message = json.loads(base64.b64decode(raw))
+    except (TypeError, ValueError):
+        return {}
+    names: dict[int, str] = {}
+
+    def look(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                look(item)
+        elif isinstance(value, dict):
+            rooms = value.get("autoAreaValue")
+            for room in rooms if isinstance(rooms, list) else []:
+                if isinstance(room, dict) and isinstance(room.get("id"), int):
+                    if name := _name(room.get("name")):
+                        names[room["id"]] = name
+            for item in value.values():
+                look(item)
+
+    look(message)
+    return names
+
+
+def _middle(grid: Image.Image, room: int) -> Point | None:
+    """Return the cell that is deepest inside a room."""
+    mask = grid.point([255 if v == room else 0 for v in range(256)])
+    # A border, so that rooms at the edge of the map shrink from all sides.
+    padded = Image.new("L", (grid.width + 2, grid.height + 2))
+    padded.paste(mask, (1, 1))
+    if padded.getbbox() is None:
+        return None
+    while (smaller := padded.filter(ImageFilter.MinFilter(3))).getbbox():
+        padded = smaller
+    data = padded.tobytes()
+    spots = [divmod(i, padded.width) for i, value in enumerate(data) if value]
+    row, col = spots[len(spots) // 2]
+    return col - 0.5, row - 0.5
+
+
+def draw(
+    vmap: VacuumMap, names: dict[int, str] | None = None, target: int = 1000
+) -> bytes:
     """Draw the map as a transparent PNG, cropped to the flat."""
     colors = {v: WALL for v in WALLS} | {UNKNOWN: BACKGROUND}
     colors |= {room: FLOORS[(room - 1) % len(FLOORS)] for room in vmap.rooms}
@@ -253,6 +308,22 @@ def draw(vmap: VacuumMap, target: int = 1000) -> bytes:
         dot(vmap.dock, (60, 170, 90, 255))
     if vmap.path:
         dot(vmap.path[-1], (45, 110, 220, 255))
+    font = ImageFont.truetype(str(FONT), max(20, image.width // 34))
+    for room in vmap.rooms:
+        # Slivers are left without a label.
+        if vmap.cells.count(room) * vmap.resolution**2 < 0.7:
+            continue
+        if (spot := _middle(grid, room)) is None:
+            continue
+        pen.text(
+            ((spot[0] - left) * scale, image.height - (spot[1] - top) * scale),
+            (names or {}).get(room) or str(room),
+            font=font,
+            anchor="mm",
+            fill=(25, 30, 40, 255),
+            stroke_width=3,
+            stroke_fill=(255, 255, 255, 230),
+        )
     image = Image.alpha_composite(image, overlay)
     buffer = io.BytesIO()
     image.save(buffer, "PNG", optimize=True)

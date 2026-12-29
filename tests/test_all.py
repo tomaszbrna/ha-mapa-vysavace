@@ -1,10 +1,11 @@
-import base64, json, os, random
+import base64, hashlib, hmac, json, os, random
+from unittest.mock import patch
 import lz4.block, pytest
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.tuya_mapa_vysavace.const import DOMAIN
 from custom_components.tuya_mapa_vysavace.diagnostics import async_get_config_entry_diagnostics
-from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, describe
+from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, describe, room_names
 
 S = "https://openapi.tuyaeu.com"
 LAY, ROU = "https://files.example/lay.bin?sig=TAJNE", "https://files.example/rou.bin?sig=TAJNE"
@@ -47,7 +48,7 @@ def test_lz4():
 def test_draw():
     m = decode(layout(), PATH)
     assert m.rooms == [1, 2, 3, 4] and len(m.path) == 9
-    png = draw(m)
+    png = draw(m, {1: "Kuchyně", 2: "Předsíň", 3: "Ložnice", 4: "Žluťoučký"})
     if out := os.environ.get("OUT"):
         open(out, "wb").write(png)
     for bad in (b"\x00\x01", b"[]", b"{}", layout(width=5), layout(map="!!"), layout(resolution=0), layout(x_min=None), layout(width=float("inf"))):
@@ -58,9 +59,29 @@ def test_draw():
     assert "SOUKROME" not in str(describe(layout()))
 
 
+def b36(t):
+    d = "0123456789abcdefghijklmnopqrstuvwxyz"
+    def one(n):
+        return (one(n // 36) if n > 35 else "") + d[n % 36]
+    return "+".join(one(ord(c)) for c in t)
+
+
+ROOMS = base64.b64encode(json.dumps({"infoType": 21004, "data": {"autoAreaValue": [{"id": 1, "name": b36("Kuchyně")}, {"id": 2, "name": ""}]}}).encode()).decode()
+STATUS = {"robot_state": "fullcharge", "battery": 87, "fan_mode": "auto", "water_mode": "mid", "comm_raw": ROOMS}
+PROPS = S + "/v2.0/cloud/thing/dev/shadow/properties"
+
+
+def test_names():
+    assert room_names(ROOMS) == {1: "Kuchyně"}
+    for bad in (None, "", "%%%", "e30=", base64.b64encode(b"[1]").decode()):
+        assert room_names(bad) == {}
+
+
 def mock(aio, lay=None, status=200):
     aio.get(S + "/v1.0/token?grant_type=1", json={"success": True, "result": {"access_token": "t", "expire_time": 7200}})
     aio.get(S + "/v1.0/users/sweepers/file/dev/realtime-map", json={"success": True, "result": [{"map_type": 0, "map_url": LAY}, {"map_type": 1, "map_url": ROU}]})
+    aio.get(PROPS, json={"success": True, "result": {"properties": [{"code": k, "value": v} for k, v in STATUS.items()]}})
+    aio.post(PROPS + "/issue", json={"success": True, "result": {}})
     aio.get(LAY, content=lay or layout(), status=status)
     aio.get(ROU, content=PATH)
 
@@ -74,21 +95,54 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
     assert r["type"] == "create_entry"
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     c = entry.runtime_data
-    eid = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)[0].entity_id
-    print(eid, hass.states.get(eid))
-    assert hass.states.get(eid).attributes["pocet_mistnosti"] == 4
+    ids = {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    assert len(ids) == 5
+    img, fan, vac = ids["dev_map"], ids["dev_fan_mode"], ids["dev_vacuum"]
+    st = hass.states.get
+    assert st(img).attributes["mistnosti"]["1"]["nazev"] == "Kuchyně"
+    assert (st(vac).state, st(fan).state, st(ids["dev_battery"]).state, st(ids["dev_water_mode"]).state) == ("docked", "auto", "87", "mid")
     client = await hass_client()
-    resp = await client.get(f"/api/image_proxy/{eid}")
+    resp = await client.get(f"/api/image_proxy/{img}")
     assert resp.status == 200 and (await resp.read())[:4] == b"\x89PNG"
     calls = c.client.api_calls
     for _ in range(5):
         await c.async_refresh()
-    assert c.client.api_calls == calls == 2 and c.update_interval.seconds == 600
-    hass.states.async_set("vacuum.x", "cleaning")
-    await c.async_refresh()
-    assert c.update_interval.seconds == 20
+    assert c.client.api_calls == calls + 5 and c.update_interval.seconds == 300
+
+    with patch("custom_components.tuya_mapa_vysavace.coordinator.asyncio.sleep"):
+        async def do(domain, service, **data):
+            await hass.services.async_call(domain, service, data, blocking=True)
+            call = [x for x in aioclient_mock.mock_calls if x[0].upper() == "POST"][-1]
+            body, h = call[2].decode(), call[3]
+            path = "/v2.0/cloud/thing/dev/shadow/properties/issue"
+            text = f"POST\n{hashlib.sha256(body.encode()).hexdigest()}\n\n{path}"
+            assert h["sign"] == hmac.new(b"TAJNE", ("id" + "t" + h["t"] + h["nonce"] + text).encode(), hashlib.sha256).hexdigest().upper()
+            return json.loads(json.loads(body)["properties"])
+        assert await do("select", "select_option", entity_id=fan, option="strong") == {"fan_mode": "strong"}
+        assert await do("vacuum", "start", entity_id=vac) == {"clean_switch": True}
+        assert await do("vacuum", "pause", entity_id=vac) == {"pause_switch": True}
+        assert await do("vacuum", "return_to_base", entity_id=vac) == {"charge_switch": True}
+        STATUS["robot_state"] = "pause"
+        aioclient_mock.clear_requests(); mock(aioclient_mock)
+        await c.async_refresh()
+        assert st(vac).state == "paused"
+        assert await do("vacuum", "start", entity_id=vac) == {"pause_switch": False}
+        STATUS["robot_state"] = "sweep"
+        aioclient_mock.clear_requests(); mock(aioclient_mock)
+        await c.async_refresh()
+        assert st(vac).state == "cleaning" and c.update_interval.seconds == 20
+        STATUS["robot_state"] = "fullcharge"
+
+    before = c.data.map.png
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    assert {str(k) for k in r["data_schema"].schema} == {f"room_{i}" for i in (1, 2, 3, 4)}
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {"room_1": "", "room_3": "Ložnice"})
+    await hass.async_block_till_done()
+    assert r["type"] == "create_entry" and c.data.map.png != before
+    assert st(img).attributes["mistnosti"]["3"]["nazev"] == "Ložnice"
+    assert st(img).attributes["mistnosti"]["1"]["nazev"] == "Kuchyně"
     d = str(await async_get_config_entry_diagnostics(hass, entry))
-    assert not any(s in d for s in ("TAJNE", "files.example", "SOUKROME"))
+    assert not any(x in d for x in ("TAJNE", "files.example", "SOUKROME", "Kuchyně", "Ložnice"))
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -101,7 +155,7 @@ async def test_unreadable_keeps_diagnostics(hass, aioclient_mock, caplog, kw):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     d = await async_get_config_entry_diagnostics(hass, entry)
-    assert d["ok"] is False and d["error"]
+    assert d["part_errors"]["map"]
     assert "TAJNE" not in caplog.text and "files.example" not in caplog.text
 
 

@@ -4,18 +4,24 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     CONF_DEVICE_ID,
     CONF_NAME,
 )
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import TuyaAuthError, TuyaError, TuyaMapClient
-from .const import CONF_SERVER, CONF_VACUUM, DEFAULT_SERVER, DOMAIN, SERVERS
+from .const import CONF_SERVER, CONF_VACUUM, DEFAULT_SERVER, DOMAIN, MAX_ROOMS, SERVERS
 
 SCHEMA = vol.Schema(
     {
@@ -45,6 +51,12 @@ class MapConfigFlow(ConfigFlow, domain=DOMAIN):
     """Ask for the Tuya project keys and the vacuum."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the form with room names."""
+        return RoomNamesFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -89,3 +101,35 @@ class MapConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"reason": reason},
         )
+
+
+class RoomNamesFlow(OptionsFlow):
+    """Ask for room names."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show one box for each room number in the map."""
+        coordinator = self.config_entry.runtime_data
+        data = coordinator.data
+        rooms = data.map.vmap.rooms if data and data.map else []
+        rooms = [room for room in rooms if room <= MAX_ROOMS]
+        if user_input is not None:
+            kept = {
+                key: value
+                for key, value in self.config_entry.options.items()
+                if key not in {f"room_{room}" for room in rooms}
+            }
+            named = {k: v.strip() for k, v in user_input.items() if v.strip()}
+            return self.async_create_entry(data=kept | named)
+        names = coordinator.names
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    f"room_{room}",
+                    description={"suggested_value": names.get(room, "")},
+                ): str
+                for room in rooms
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

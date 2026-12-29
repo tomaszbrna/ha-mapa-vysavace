@@ -80,13 +80,7 @@ class TuyaMapClient:
         """Ask Tuya for new links to the map files."""
         self._links = {}
         url = f"/v1.0/users/sweepers/file/{self._device_id}/realtime-map"
-        try:
-            result = await self._get(url, await self._access_token())
-        except TuyaError as err:
-            if err.code not in TOKEN_CODES:
-                raise
-            self._token = None
-            result = await self._get(url, await self._access_token())
+        result = await self._with_token("GET", url)
         links: dict[int, str] = {}
         for index, item in enumerate(result if isinstance(result, list) else []):
             if not isinstance(item, dict):
@@ -103,16 +97,47 @@ class TuyaMapClient:
     async def _access_token(self) -> str:
         if self._token and time.monotonic() < self._token_until:
             return self._token
-        result = await self._get("/v1.0/token?grant_type=1")
+        result = await self._call("GET", "/v1.0/token?grant_type=1")
         if not isinstance(result, dict) or not result.get("access_token"):
             raise TuyaError("no_token", "Tuya sent no access token")
         self._token = str(result["access_token"])
         self._token_until = time.monotonic() + int(result.get("expire_time") or 3600) - 60
         return self._token
 
-    async def _get(self, path: str, token: str = "") -> Any:
+    async def properties(self) -> dict[str, Any]:
+        """Return the current value of every property of the vacuum."""
+        result = await self._with_token(
+            "GET", f"/v2.0/cloud/thing/{self._device_id}/shadow/properties"
+        )
+        items = result.get("properties") if isinstance(result, dict) else None
+        return {
+            str(item["code"]): item.get("value")
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and item.get("code")
+        }
+
+    async def set_property(self, code: str, value: Any) -> None:
+        """Change one property of the vacuum."""
+        await self._with_token(
+            "POST",
+            f"/v2.0/cloud/thing/{self._device_id}/shadow/properties/issue",
+            json.dumps({"properties": json.dumps({code: value})}),
+        )
+
+    async def _with_token(self, method: str, path: str, body: str = "") -> Any:
+        try:
+            return await self._call(method, path, await self._access_token(), body)
+        except TuyaError as err:
+            if err.code not in TOKEN_CODES:
+                raise
+        self._token = None
+        return await self._call(method, path, await self._access_token(), body)
+
+    async def _call(
+        self, method: str, path: str, token: str = "", content: str = ""
+    ) -> Any:
         now, nonce = str(int(time.time() * 1000)), uuid.uuid4().hex
-        to_sign = f"GET\n{hashlib.sha256(b'').hexdigest()}\n\n{path}"
+        to_sign = f"{method}\n{hashlib.sha256(content.encode()).hexdigest()}\n\n{path}"
         sign = hmac.new(
             self._secret.encode(),
             (self._client_id + token + now + nonce + to_sign).encode(),
@@ -124,13 +149,18 @@ class TuyaMapClient:
             "nonce": nonce,
             "sign": sign,
             "sign_method": "HMAC-SHA256",
+            "Content-Type": "application/json",
         }
         if token:
             headers["access_token"] = token
         self.api_calls += 1
         try:
-            async with self._session.get(
-                self._server + path, headers=headers, timeout=TIMEOUT
+            async with self._session.request(
+                method,
+                self._server + path,
+                headers=headers,
+                data=content.encode() if content else None,
+                timeout=TIMEOUT,
             ) as response:
                 body = json.loads(await response.read())
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
