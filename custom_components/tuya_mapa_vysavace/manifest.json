@@ -1,0 +1,12 @@
+{
+  "domain": "tuya_mapa_vysavace",
+  "name": "Tuya Mapa vysavače",
+  "codeowners": ["@tomaszbrna"],
+  "config_flow": true,
+  "documentation": "https://github.com/tomaszbrna/ha-mapa-vysavace",
+  "integration_type": "device",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/tomaszbrna/ha-mapa-vysavace/issues",
+  "requirements": ["Pillow"],
+  "version": "0.1.0"
+}

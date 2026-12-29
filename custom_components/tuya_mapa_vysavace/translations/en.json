@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tuya Vacuum Map",
+        "description": "The keys are on platform.tuya.com, on your project's Overview tab. {reason}",
+        "data": {
+          "name": "Name",
+          "server": "Data center",
+          "client_id": "Access ID",
+          "client_secret": "Access Secret",
+          "device_id": "Vacuum device ID",
+          "vacuum_entity": "Vacuum in Home Assistant"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The Access ID or Access Secret is wrong.",
+      "tuya": "Tuya refused the request. The reason is above the form."
+    },
+    "abort": {
+      "already_configured": "This vacuum is already added."
+    }
+  },
+  "entity": {
+    "image": {
+      "map": {
+        "name": "Map"
+      }
+    }
+  }
+}

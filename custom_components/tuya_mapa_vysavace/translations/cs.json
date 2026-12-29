@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tuya Mapa vysavače",
+        "description": "Klíče najdeš na platform.tuya.com v projektu na záložce Overview. {reason}",
+        "data": {
+          "name": "Název",
+          "server": "Datové centrum",
+          "client_id": "Access ID",
+          "client_secret": "Access Secret",
+          "device_id": "Device ID vysavače",
+          "vacuum_entity": "Vysavač v Home Assistantu"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Access ID nebo Access Secret nesedí.",
+      "tuya": "Tuya požadavek odmítla. Důvod je uvedený nad formulářem."
+    },
+    "abort": {
+      "already_configured": "Tenhle vysavač už je přidaný."
+    }
+  },
+  "entity": {
+    "image": {
+      "map": {
+        "name": "Mapa"
+      }
+    }
+  }
+}
