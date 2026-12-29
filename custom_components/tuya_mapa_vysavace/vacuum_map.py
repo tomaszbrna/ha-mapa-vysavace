@@ -47,6 +47,7 @@ class VacuumMap:
     x_min: float
     y_min: float
     cells: bytes
+    map_id: int | None = None
     dock: Point | None = None
     path: list[Point] = field(default_factory=list)
     zones: list[tuple[bool, list[Point]]] = field(default_factory=list)
@@ -165,6 +166,8 @@ def decode(layout: bytes, path: bytes | None = None) -> VacuumMap:
         _number(data, "y_min"),
         packed if len(packed) == size else lz4_block(packed, size),
     )
+    map_id = data.get("mapId")
+    result.map_id = map_id if isinstance(map_id, int) else None
     dock = _points([data.get("chargeHandlePos")])
     result.dock = dock[0] if dock else None
     areas = data.get("area")
@@ -236,6 +239,30 @@ def room_names(raw: Any) -> dict[int, str]:
 
     look(message)
     return names
+
+
+def room_command(map_id: int, rooms: list[int], now_ms: int) -> str:
+    """Return the command that the phone app sends to clean chosen rooms."""
+    command = {
+        "dInfo": {"ts": str(now_ms), "userId": "0"},
+        "data": {
+            "cmds": [
+                {
+                    "data": {
+                        "cleanId": [-3],
+                        "extraAreas": [],
+                        "mapId": map_id,
+                        "segmentId": rooms,
+                    },
+                    "infoType": 21023,
+                },
+                {"data": {"mode": "reAppointClean"}, "infoType": 21005},
+            ],
+            "mainCmds": [21005],
+        },
+        "infoType": 30000,
+    }
+    return base64.b64encode(json.dumps(command, separators=(",", ":")).encode()).decode()
 
 
 def _middle(grid: Image.Image, room: int) -> Point | None:

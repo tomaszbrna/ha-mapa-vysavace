@@ -68,6 +68,11 @@
           }
         }
       }
+    },
+    "button": {
+      "clean_selected": {
+        "name": "Uklidit vybrané"
+      }
     }
   },
   "options": {
@@ -88,6 +93,43 @@
           "room_10": "Místnost 10",
           "room_11": "Místnost 11",
           "room_12": "Místnost 12"
+        }
+      }
+    }
+  },
+  "selector": {
+    "fan_mode": {
+      "options": {
+        "quiet": "Tiché",
+        "auto": "Automatické",
+        "strong": "Silné",
+        "max": "Maximální",
+        "mop": "Jen vytírání"
+      }
+    }
+  },
+  "services": {
+    "clean_rooms": {
+      "name": "Uklidit místnosti",
+      "description": "Uklidí vybrané místnosti.",
+      "fields": {
+        "rooms": {
+          "name": "Místnosti",
+          "description": "Čísla místností z mapy."
+        },
+        "fan_mode": {
+          "name": "Sání",
+          "description": "Sání se před úklidem přepne."
+        }
+      }
+    },
+    "czech_command": {
+      "name": "Český povel",
+      "description": "Najde v české větě místnosti a sání a spustí úklid.",
+      "fields": {
+        "text": {
+          "name": "Věta",
+          "description": "Například: ukliď chodbu a obývák silně."
         }
       }
     }

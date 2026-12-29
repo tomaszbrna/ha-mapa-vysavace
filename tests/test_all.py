@@ -5,7 +5,8 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.tuya_mapa_vysavace.const import DOMAIN
 from custom_components.tuya_mapa_vysavace.diagnostics import async_get_config_entry_diagnostics
-from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, describe, room_names
+from custom_components.tuya_mapa_vysavace.vacuum_map import MapError, decode, draw, lz4_block, describe, room_command, room_names
+from custom_components.tuya_mapa_vysavace.czech import understand
 
 S = "https://openapi.tuyaeu.com"
 LAY, ROU = "https://files.example/lay.bin?sig=TAJNE", "https://files.example/rou.bin?sig=TAJNE"
@@ -96,7 +97,7 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     c = entry.runtime_data
     ids = {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
-    assert len(ids) == 5
+    assert len(ids) == 10
     img, fan, vac = ids["dev_map"], ids["dev_fan_mode"], ids["dev_vacuum"]
     st = hass.states.get
     assert st(img).attributes["mistnosti"]["1"]["nazev"] == "Kuchyně"
@@ -122,6 +123,25 @@ async def test_flow_and_polling(hass, aioclient_mock, hass_client):
         assert await do("vacuum", "start", entity_id=vac) == {"clean_switch": True}
         assert await do("vacuum", "pause", entity_id=vac) == {"pause_switch": True}
         assert await do("vacuum", "return_to_base", entity_id=vac) == {"charge_switch": True}
+        def room_cmd(props):
+            cmds = json.loads(base64.b64decode(props["comm_raw"]))["data"]["cmds"]
+            return cmds[0]["data"]["mapId"], cmds[0]["data"]["segmentId"]
+        for r in (1, 3):
+            await hass.services.async_call("switch", "turn_on", {"entity_id": ids[f"dev_room_{r}"]}, blocking=True)
+        assert st(ids["dev_room_3"]).state == "on"
+        assert room_cmd(await do("button", "press", entity_id=ids["dev_clean_selected"])) == (1, [1, 3])
+        assert st(ids["dev_room_3"]).state == "off"
+        with pytest.raises(Exception, match="aspoň jednu"):
+            await do("button", "press", entity_id=ids["dev_clean_selected"])
+        assert room_cmd(await do("tuya_mapa_vysavace", "clean_rooms", entity_id=vac, rooms=[2, 4], fan_mode="strong")) == (1, [2, 4])
+        posts = [json.loads(json.loads(x[2])["properties"]) for x in aioclient_mock.mock_calls if x[0].upper() == "POST"]
+        assert posts[-2] == {"fan_mode": "strong"}
+        reply = await hass.services.async_call("tuya_mapa_vysavace", "czech_command", {"entity_id": vac, "text": "kuchyň silně"}, blocking=True, return_response=True)
+        assert reply[vac]["odpoved"] == "Jdu na to, uklidím: kuchyně. Sání silné."
+        reply = await hass.services.async_call("tuya_mapa_vysavace", "czech_command", {"entity_id": vac, "text": "garáž"}, blocking=True, return_response=True)
+        assert "Nerozuměl" in reply[vac]["odpoved"]
+        er.async_get(hass).async_update_entity_options(vac, "vacuum", {"area_mapping": {"kuchyne": ["1"]}, "last_seen_segments": []})
+        assert room_cmd(await do("vacuum", "clean_area", entity_id=vac, cleaning_area_id=["kuchyne"])) == (1, [1])
         STATUS["robot_state"] = "pause"
         aioclient_mock.clear_requests(); mock(aioclient_mock)
         await c.async_refresh()
@@ -165,3 +185,31 @@ async def test_flow_errors(hass, aioclient_mock, code, err):
     r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     r = await hass.config_entries.flow.async_configure(r["flow_id"], DATA)
     assert r["errors"] == {"base": err}
+
+
+def test_command_matches_app():
+    """The same bytes as the phone app sent for rooms 2 and 6, but for the ids."""
+    got = json.loads(base64.b64decode(room_command(77, [2, 6], 5)))
+    assert got == {"dInfo": {"ts": "5", "userId": "0"}, "data": {"cmds": [{"data": {"cleanId": [-3], "extraAreas": [], "mapId": 77, "segmentId": [2, 6]}, "infoType": 21023}, {"data": {"mode": "reAppointClean"}, "infoType": 21005}], "mainCmds": [21005]}, "infoType": 30000}
+
+
+NAMES = {1: "Obývací pokoj", 2: "Chodba", 3: "Dveře", 4: "Ložnice", 6: "Kuchyně", 8: "Kabely"}
+
+
+@pytest.mark.parametrize("text,rooms,fan,everything", [
+    ("kuchyň", [6], None, False),
+    ("chodbu a obývací pokoj silný tah", [2, 1], "strong", False),
+    ("v obýváku a v kuchyni potichu", [1, 6], "quiet", False),
+    ("ložnici na maximum", [4], "max", False),
+    ("loznici, chodbu a kuchyn", [4, 2, 6], None, False),
+    ("celý byt naplno", [], "max", True),
+    ("všechno", [], None, True),
+    ("všechno kromě ložnice", [1, 2, 3, 6, 8], None, False),
+    ("obývák bez kabelů", [1], None, False),
+    ("koupelnu", [], None, False),
+])
+def test_czech(text, rooms, fan, everything):
+    plan = understand(text, NAMES)
+    assert (plan.rooms, plan.fan_mode, plan.everything) == (rooms, fan, everything)
+    if rooms or everything:
+        print(plan.answer(NAMES))

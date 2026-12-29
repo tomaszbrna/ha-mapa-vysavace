@@ -68,6 +68,11 @@
           }
         }
       }
+    },
+    "button": {
+      "clean_selected": {
+        "name": "Clean chosen rooms"
+      }
     }
   },
   "options": {
@@ -88,6 +93,43 @@
           "room_10": "Room 10",
           "room_11": "Room 11",
           "room_12": "Room 12"
+        }
+      }
+    }
+  },
+  "selector": {
+    "fan_mode": {
+      "options": {
+        "quiet": "Quiet",
+        "auto": "Automatic",
+        "strong": "Strong",
+        "max": "Maximum",
+        "mop": "Mopping only"
+      }
+    }
+  },
+  "services": {
+    "clean_rooms": {
+      "name": "Clean rooms",
+      "description": "Cleans the chosen rooms.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "Room numbers from the map."
+        },
+        "fan_mode": {
+          "name": "Suction",
+          "description": "Suction is changed before cleaning."
+        }
+      }
+    },
+    "czech_command": {
+      "name": "Czech command",
+      "description": "Finds rooms and suction in a Czech sentence and starts cleaning.",
+      "fields": {
+        "text": {
+          "name": "Sentence",
+          "description": "A Czech sentence."
         }
       }
     }

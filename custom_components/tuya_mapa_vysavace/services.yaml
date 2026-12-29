@@ -1,0 +1,27 @@
+clean_rooms:
+  target:
+    entity:
+      integration: tuya_mapa_vysavace
+      domain: vacuum
+  fields:
+    rooms:
+      required: true
+      example: "[1, 2]"
+      selector:
+        object:
+    fan_mode:
+      selector:
+        select:
+          translation_key: fan_mode
+          options: [quiet, auto, strong, max, mop]
+czech_command:
+  target:
+    entity:
+      integration: tuya_mapa_vysavace
+      domain: vacuum
+  fields:
+    text:
+      required: true
+      example: "ukliď chodbu a obývák silně"
+      selector:
+        text:

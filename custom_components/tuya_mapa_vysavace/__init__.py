@@ -5,7 +5,14 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import MapConfigEntry, MapCoordinator
 
-PLATFORMS = [Platform.IMAGE, Platform.SELECT, Platform.SENSOR, Platform.VACUUM]
+PLATFORMS = [
+    Platform.BUTTON,
+    Platform.IMAGE,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.VACUUM,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MapConfigEntry) -> bool:

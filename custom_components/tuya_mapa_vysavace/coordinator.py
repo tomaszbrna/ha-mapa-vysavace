@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET, CONF_DEVICE_ID
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event
@@ -32,7 +33,7 @@ from .const import (
     INTERVAL_IDLE,
     MAX_ROOMS,
 )
-from .vacuum_map import MapError, VacuumMap, decode, describe, draw, room_names
+from .vacuum_map import MapError, VacuumMap, decode, describe, draw, room_command, room_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
         self.errors: dict[str, str] = {}
         self._store: Store[dict[str, str]] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self._seen_names: dict[int, str] = {}
+        self.selected: set[int] = set()
 
     async def load_names(self) -> None:
         """Load the room names that the vacuum sent earlier."""
@@ -125,12 +127,40 @@ class MapCoordinator(DataUpdateCoordinator[VacuumData]):
         if new and (old is None or old.state != new.state):
             self.hass.async_create_task(self.async_request_refresh())
 
-    async def send(self, code: str, value: Any) -> None:
-        """Send one setting to the vacuum and read the result."""
+    @property
+    def rooms(self) -> dict[int, str]:
+        """Return the rooms of the current map with their names."""
+        vmap = self.data.map.vmap if self.data and self.data.map else None
+        names = self.names
+        return {
+            room: names.get(room) or f"Místnost {room}"
+            for room in (vmap.rooms if vmap else [])
+        }
+
+    async def clean_rooms(self, rooms: list[int], fan_mode: str | None = None) -> None:
+        """Clean the given rooms, optionally with another suction power."""
+        known = self.rooms
+        if not rooms or any(room not in known for room in rooms):
+            raise ServiceValidationError("Vyber aspoň jednu místnost, která je v mapě.")
+        map_id = self.data.map.vmap.map_id if self.data.map else None
+        if map_id is None:
+            raise HomeAssistantError("Vysavač nemá uloženou mapu.")
+        if fan_mode:
+            await self._write("fan_mode", fan_mode)
+            await asyncio.sleep(1)
+        await self.send(
+            "comm_raw", room_command(map_id, rooms, int(time.time() * 1000))
+        )
+
+    async def _write(self, code: str, value: Any) -> None:
         try:
             await self.client.set_property(code, value)
         except TuyaError as err:
             raise HomeAssistantError(f"Vysavač příkaz nepřijal: {err}") from err
+
+    async def send(self, code: str, value: Any) -> None:
+        """Send one setting to the vacuum and read the result."""
+        await self._write(code, value)
         # The cloud shows the new value only after the vacuum confirms it.
         await asyncio.sleep(2)
         await self.async_refresh()
