@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 FONT = Path(__file__).parent / "DejaVuSans-Bold.ttf"
 MAX_CELLS = 4_000_000
@@ -265,20 +265,78 @@ def room_command(map_id: int, rooms: list[int], now_ms: int) -> str:
     return base64.b64encode(json.dumps(command, separators=(",", ":")).encode()).decode()
 
 
-def _middle(grid: Image.Image, room: int) -> Point | None:
-    """Return the cell that is deepest inside a room."""
-    mask = grid.point([255 if v == room else 0 for v in range(256)])
-    # A border, so that rooms at the edge of the map shrink from all sides.
-    padded = Image.new("L", (grid.width + 2, grid.height + 2))
-    padded.paste(mask, (1, 1))
-    if padded.getbbox() is None:
+def _label_spot(
+    vmap: VacuumMap, room: int, half_width: float, half_height: float
+) -> tuple[Point, float] | None:
+    """Return the spot nearest to the room's centre where a label fits inside.
+
+    Sizes and the result are in cells. In a room too small for the label, the
+    label sticks out as little as possible. The second value rates the spot: it is
+    higher when the label lies on the floor, crosses no wall and is near the centre.
+    """
+    width = vmap.width
+    spots = [divmod(i, width) for i, cell in enumerate(vmap.cells) if cell == room]
+    if not spots:
         return None
-    while (smaller := padded.filter(ImageFilter.MinFilter(3))).getbbox():
-        padded = smaller
-    data = padded.tobytes()
-    spots = [divmod(i, padded.width) for i, value in enumerate(data) if value]
-    row, col = spots[len(spots) // 2]
-    return col - 0.5, row - 0.5
+    rows = [row for row, _ in spots]
+    cols = [col for _, col in spots]
+    top, left = min(rows), min(cols)
+    high, wide = max(rows) - top + 1, max(cols) - left + 1
+    # Halfway between the middle of the outline and the average of the floor.
+    mid_row = (top + max(rows) + sum(rows) * 2 / len(rows)) / 4
+    mid_col = (left + max(cols) + sum(cols) * 2 / len(cols)) / 4
+
+    # Running totals give the floor under any rectangle in four lookups.
+    total = [[0] * (wide + 1) for _ in range(high + 1)]
+    for row in range(high):
+        start = (row + top) * width + left
+        for col, cell in enumerate(vmap.cells[start : start + wide]):
+            if cell == room:
+                total[row + 1][col + 1] = 1
+            elif cell in WALLS:
+                total[row + 1][col + 1] = -3
+    for row in range(1, high + 1):
+        line, above, run = total[row], total[row - 1], 0
+        for col in range(1, wide + 1):
+            run += line[col]
+            line[col] = above[col] + run
+
+    half_w, half_h = max(1, int(half_width)), max(1, int(half_height))
+    area = (2 * half_w + 1) * (2 * half_h + 1)
+    size = math.hypot(high, wide)
+
+    def inside(r: int, c: int) -> float:
+        """Return the share of the label that lies on the room's floor."""
+        r0, r1 = max(0, r - half_h), min(high, r + half_h + 1)
+        c0, c1 = max(0, c - half_w), min(wide, c + half_w + 1)
+        if r0 >= r1 or c0 >= c1:
+            return 0
+        return (total[r1][c1] - total[r0][c1] - total[r1][c0] + total[r0][c0]) / area
+
+    def cost(spot: tuple[int, int]) -> float:
+        row, col = spot
+        away = math.hypot(row - mid_row, col - mid_col) / size
+        return 4 * (1 - inside(row - top, col - left)) + away
+
+    row, col = min(spots, key=cost)
+    r, c = row - top, col - left
+
+    def even(at: Any, start: int, reach: int) -> float:
+        """Move halfway between the walls, by no more than `reach`."""
+        limit = at(start) - 0.01
+        low = high_end = start
+        while start - low < 2 * reach and at(low - 1) >= limit:
+            low -= 1
+        while high_end - start < 2 * reach and at(high_end + 1) >= limit:
+            high_end += 1
+        return (low + high_end) / 2
+
+    c_even = even(lambda x: inside(r, x), c, half_w)
+    r_even = even(lambda y: inside(y, round(c_even)), r, half_h)
+    spot = (c_even + left + 0.5, r_even + top + 0.5)
+    share = min(0.95, inside(round(r_even), round(c_even)))
+    away = math.hypot(spot[1] - mid_row, spot[0] - mid_col) / size
+    return spot, 4 * share - away
 
 
 def draw(
@@ -335,16 +393,28 @@ def draw(
         dot(vmap.dock, (60, 170, 90, 255))
     if vmap.path:
         dot(vmap.path[-1], (45, 110, 220, 255))
-    font = ImageFont.truetype(str(FONT), max(20, image.width // 34))
+    base = max(20, image.width // 34)
+    fonts = [ImageFont.truetype(str(FONT), round(base * k)) for k in (1, 0.88, 0.76)]
     for room in vmap.rooms:
         # Slivers are left without a label.
         if vmap.cells.count(room) * vmap.resolution**2 < 0.7:
             continue
-        if (spot := _middle(grid, room)) is None:
+        text = (names or {}).get(room) or str(room)
+        options = []
+        for step, font in enumerate(fonts):
+            x0, y0, x1, y1 = font.getbbox(text, anchor="mm")
+            found = _label_spot(
+                vmap, room, (x1 - x0) / 2 / scale, (y1 - y0) / 2 / scale
+            )
+            if found:
+                options.append((found[1] - 0.08 * step, found[0], font))
+        if not options:
             continue
+        # Smaller letters only where they bring the label nearer to the centre.
+        _, spot, font = max(options, key=lambda option: option[0])
         pen.text(
             ((spot[0] - left) * scale, image.height - (spot[1] - top) * scale),
-            (names or {}).get(room) or str(room),
+            text,
             font=font,
             anchor="mm",
             fill=(25, 30, 40, 255),
